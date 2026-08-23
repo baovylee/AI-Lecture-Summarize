@@ -1,0 +1,107 @@
+/**
+ * Main router for the MVP flow:
+ *   POST /api/lecture/upload    -> upload PDF, extract text, save it
+ *   POST /api/lecture/generate  -> call the AI to generate summary/bullet points/quiz for a fileId
+ *
+ * Upload and generate are kept as two separate steps (matching the UI's two
+ * buttons: "Upload PDF" and "Generate Summary") so that later features
+ * (Flashcards, Quiz Mode) can reuse the already-extracted text without
+ * requiring the user to upload the file again.
+ */
+
+const express = require("express");
+const fs = require("fs");
+const path = require("path");
+
+const { upload, STORAGE_DIR } = require("../middleware/uploadMiddleware");
+const { extractTextFromPdf, truncateForAI } = require("../services/pdfExtractor");
+const { generateLectureAnalysis } = require("../services/aiService");
+
+const router = express.Router();
+
+/**
+ * POST /api/lecture/upload
+ * Body: multipart/form-data, field "file" = lecture PDF
+ */
+router.post("/upload", upload.single("file"), async (req, res) => {
+  if (!req.file) {
+    return res.status(400).json({ error: "No PDF file was received." });
+  }
+
+  const fileId = req.fileId;
+  const pdfPath = req.file.path;
+
+  try {
+    const { text, pageCount } = await extractTextFromPdf(pdfPath);
+
+    if (!text || text.trim().length === 0) {
+      return res.status(422).json({
+        error:
+          "Could not extract any text from this PDF. It may be a scanned/image-based PDF, which isn't supported yet (no OCR in this version).",
+      });
+    }
+
+    // Save the extracted text to a JSON file keyed by fileId, so the
+    // /generate endpoint can read it back without re-parsing the PDF each time.
+    const metaPath = path.join(STORAGE_DIR, `${fileId}.json`);
+    fs.writeFileSync(
+      metaPath,
+      JSON.stringify({
+        fileId,
+        originalFilename: req.file.originalname,
+        pageCount,
+        text,
+        uploadedAt: new Date().toISOString(),
+      }),
+      "utf-8"
+    );
+
+    return res.json({
+      fileId,
+      filename: req.file.originalname,
+      pageCount,
+      textPreview: text.slice(0, 500), // short preview so the frontend can show a confirmation
+      textLength: text.length,
+    });
+  } catch (err) {
+    console.error("Error processing PDF:", err);
+    return res.status(500).json({ error: "Error processing the PDF file. Please try again." });
+  }
+});
+
+/**
+ * POST /api/lecture/generate
+ * Body: JSON { fileId: string }
+ */
+router.post("/generate", express.json(), async (req, res) => {
+  const { fileId } = req.body;
+
+  if (!fileId) {
+    return res.status(400).json({ error: "Missing fileId." });
+  }
+
+  const metaPath = path.join(STORAGE_DIR, `${fileId}.json`);
+  if (!fs.existsSync(metaPath)) {
+    return res.status(404).json({ error: "No lecture data found for this fileId." });
+  }
+
+  try {
+    const meta = JSON.parse(fs.readFileSync(metaPath, "utf-8"));
+    const textForAI = truncateForAI(meta.text);
+
+    const result = await generateLectureAnalysis(textForAI);
+
+    return res.json({
+      fileId,
+      filename: meta.originalFilename,
+      ...result,
+    });
+  } catch (err) {
+    console.error("Error calling AI:", err);
+    return res.status(500).json({
+      error: err.message || "Error generating the summary from the AI. Please try again.",
+    });
+  }
+});
+
+module.exports = router;

@@ -1,6 +1,6 @@
 import axios from "axios";
 
-const API_BASE_URL = process.env.REACT_APP_API_URL || "http://localhost:5000/api/lecture";
+const API_BASE_URL = process.env.REACT_APP_API_URL || "http://localhost:5001/api/lecture";
 
 /**
  * Uploads a PDF file to the backend and returns a fileId + basic info.

@@ -42,7 +42,6 @@ async function generateLectureAnalysis(lectureText) {
   const message = await client.messages.create({
     model: MODEL,
     max_tokens: 4096,
-    temperature: 0.4,
     system: SYSTEM_PROMPT,
     messages: [
       {
@@ -52,7 +51,17 @@ async function generateLectureAnalysis(lectureText) {
     ],
   });
 
-  const raw = message.content[0].text;
+  const textBlock = message.content?.find(
+  (item) => item.type === "text"
+);
+
+if (!textBlock?.text) {
+  throw new Error(
+    `Claude returned no text response: ${JSON.stringify(message.content)}`
+  );
+}
+
+const raw = textBlock.text;
 
   let parsed;
   try {
@@ -111,17 +120,34 @@ ${lectureText}
  * @returns {Promise<string>} the AI's answer
  */
 async function answerQuestion(lectureText, question, history = []) {
-  const messages = [...history, { role: "user", content: question }];
+  const messages = [
+    ...history,
+    {
+      role: "user",
+      content: question,
+    },
+  ];
 
   const message = await client.messages.create({
     model: MODEL,
     max_tokens: 1024,
-    temperature: 0.3,
     system: buildChatSystemPrompt(lectureText),
     messages,
   });
 
-  return message.content[0].text.trim();
+  console.log("Claude response:", JSON.stringify(message, null, 2));
+
+  const textBlock = message.content?.find(
+    (item) => item.type === "text"
+  );
+
+  if (!textBlock?.text) {
+    throw new Error(
+      `Claude returned no text response: ${JSON.stringify(message.content)}`
+    );
+  }
+
+  return textBlock.text.trim();
 }
 
 module.exports = { generateLectureAnalysis, answerQuestion };

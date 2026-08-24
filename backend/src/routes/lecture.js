@@ -15,7 +15,7 @@ const path = require("path");
 
 const { upload, STORAGE_DIR } = require("../middleware/uploadMiddleware");
 const { extractTextFromPdf, truncateForAI } = require("../services/pdfExtractor");
-const { generateLectureAnalysis } = require("../services/aiService");
+const { generateLectureAnalysis, answerQuestion } = require("../services/aiService");
 
 const router = express.Router();
 
@@ -100,6 +100,66 @@ router.post("/generate", express.json(), async (req, res) => {
     console.error("Error calling AI:", err);
     return res.status(500).json({
       error: err.message || "Error generating the summary from the AI. Please try again.",
+    });
+  }
+});
+
+/**
+ * GET /api/lecture/documents
+ * Lists all previously uploaded documents (read from the local storage/ folder),
+ * most recently uploaded first. Used to populate the "Documents" sidebar.
+ */
+router.get("/documents", (req, res) => {
+  try {
+    const files = fs.readdirSync(STORAGE_DIR).filter((f) => f.endsWith(".json"));
+
+    const documents = files
+      .map((f) => {
+        const meta = JSON.parse(fs.readFileSync(path.join(STORAGE_DIR, f), "utf-8"));
+        return {
+          fileId: meta.fileId,
+          filename: meta.originalFilename,
+          pageCount: meta.pageCount,
+          uploadedAt: meta.uploadedAt,
+        };
+      })
+      .sort((a, b) => new Date(b.uploadedAt) - new Date(a.uploadedAt));
+
+    return res.json({ documents });
+  } catch (err) {
+    console.error("Error listing documents:", err);
+    return res.status(500).json({ error: "Could not load the document list." });
+  }
+});
+
+/**
+ * POST /api/lecture/chat
+ * Body: JSON { fileId: string, question: string, history?: {role, content}[] }
+ * Answers a question about a specific document, using its extracted text as context.
+ */
+router.post("/chat", express.json(), async (req, res) => {
+  const { fileId, question, history } = req.body;
+
+  if (!fileId || !question || !question.trim()) {
+    return res.status(400).json({ error: "Missing fileId or question." });
+  }
+
+  const metaPath = path.join(STORAGE_DIR, `${fileId}.json`);
+  if (!fs.existsSync(metaPath)) {
+    return res.status(404).json({ error: "No lecture data found for this fileId." });
+  }
+
+  try {
+    const meta = JSON.parse(fs.readFileSync(metaPath, "utf-8"));
+    const textForAI = truncateForAI(meta.text);
+
+    const answer = await answerQuestion(textForAI, question, Array.isArray(history) ? history : []);
+
+    return res.json({ answer });
+  } catch (err) {
+    console.error("Error calling AI (chat):", err);
+    return res.status(500).json({
+      error: err.message || "Error getting an answer from the AI. Please try again.",
     });
   }
 });

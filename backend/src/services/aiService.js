@@ -89,4 +89,39 @@ function extractJsonObject(text) {
   return text.slice(start, end + 1);
 }
 
-module.exports = { generateLectureAnalysis };
+function buildChatSystemPrompt(lectureText) {
+  return `You are an AI teaching assistant helping a student understand a specific lecture document.
+Answer the student's question using ONLY the lecture content provided below. Be clear, concise, and helpful.
+If the answer isn't in the lecture content, say so honestly instead of making something up.
+Respond in plain text (no JSON, no markdown headers) — a few sentences is usually enough unless the question needs a longer explanation.
+
+--- LECTURE CONTENT ---
+${lectureText}
+--- END OF LECTURE CONTENT ---`;
+}
+
+/**
+ * Answers a student's question about a specific lecture, using the extracted
+ * text as context (sent every turn via the system prompt, so the model always
+ * has the full lecture content regardless of how long the conversation gets).
+ *
+ * @param {string} lectureText - text extracted from the PDF (already truncated if needed)
+ * @param {string} question - the student's current question
+ * @param {{role: "user"|"assistant", content: string}[]} history - prior turns in this chat, oldest first
+ * @returns {Promise<string>} the AI's answer
+ */
+async function answerQuestion(lectureText, question, history = []) {
+  const messages = [...history, { role: "user", content: question }];
+
+  const message = await client.messages.create({
+    model: MODEL,
+    max_tokens: 1024,
+    temperature: 0.3,
+    system: buildChatSystemPrompt(lectureText),
+    messages,
+  });
+
+  return message.content[0].text.trim();
+}
+
+module.exports = { generateLectureAnalysis, answerQuestion };

@@ -26,3 +26,23 @@ export async function generateSummary(fileId) {
   const response = await axios.post(`${API_BASE_URL}/generate`, { fileId });
   return response.data;
 }
+
+/**
+ * Fetches the list of all previously uploaded documents, most recent first.
+ * @returns {Promise<{fileId: string, filename: string, pageCount: number, uploadedAt: string}[]>}
+ */
+export async function listDocuments() {
+  const response = await axios.get(`${API_BASE_URL}/documents`);
+  return response.data.documents;
+}
+
+/**
+ * Sends a question about a specific document to the AI and returns the answer.
+ * @param {string} fileId
+ * @param {string} question
+ * @param {{role: "user"|"assistant", content: string}[]} history - prior turns, oldest first
+ */
+export async function askQuestion(fileId, question, history = []) {
+  const response = await axios.post(`${API_BASE_URL}/chat`, { fileId, question, history });
+  return response.data.answer;
+}

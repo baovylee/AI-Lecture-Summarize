@@ -33,6 +33,10 @@ export default function AuthScreen() {
 
   return (
     <div className="auth-screen">
+      <div className="auth-bg-blob blob-1" />
+      <div className="auth-bg-blob blob-2" />
+      <div className="auth-bg-blob blob-3" />
+
       <div className="auth-card">
         <div className="brand">
           <div className="brand-mark">AI</div>

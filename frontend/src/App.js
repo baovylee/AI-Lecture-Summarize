@@ -1,37 +1,43 @@
 import React, { useState, useEffect, useCallback } from "react";
 import "./App.css";
 import TopBar from "./components/TopBar";
-import DocumentsSidebar from "./components/DocumentsSidebar";
+import DocumentsRail from "./components/DocumentsRail";
 import MainViewer from "./components/MainViewer";
-import ChatPanel from "./components/ChatPanel";
-import { uploadPdf, generateSummary, listDocuments, askQuestion } from "./api/lectureApi";
+import ChatDrawer from "./components/ChatDrawer";
+import {
+  uploadPdf,
+  generateSummary,
+  listDocuments,
+  getDocumentDetail,
+  askQuestion,
+} from "./api/lectureApi";
 
 export default function App() {
-  const [theme, setTheme] = useState("dark");
-
-  // Documents sidebar state
+  // Documents list (left rail)
   const [documents, setDocuments] = useState([]);
   const [isLoadingDocs, setIsLoadingDocs] = useState(false);
   const [loadDocsError, setLoadDocsError] = useState(false);
-  const [selectedFileId, setSelectedFileId] = useState(null);
 
-  // Upload flow (top bar)
-  const [pendingFile, setPendingFile] = useState(null);
+  // Currently selected document + its detail (slide images etc.)
+  const [selectedFileId, setSelectedFileId] = useState(null);
+  const [docDetails, setDocDetails] = useState({}); // { [fileId]: detailObject }
+
+  // Upload flow
   const [isUploading, setIsUploading] = useState(false);
 
-  // Summary generation (main viewer) — keyed by fileId so switching documents
-  // doesn't lose previously generated results.
-  const [results, setResults] = useState({}); // { [fileId]: resultObject }
+  // Main viewer tabs + slide navigation
+  const [activeTab, setActiveTab] = useState("slides");
+  const [slideIndex, setSlideIndex] = useState(0);
+
+  // AI-generated summary/key points/quiz — keyed by fileId
+  const [results, setResults] = useState({});
   const [isGenerating, setIsGenerating] = useState(false);
   const [generateError, setGenerateError] = useState(null);
 
-  // Chat — keyed by fileId so each document has its own conversation.
+  // Chat drawer
+  const [isChatOpen, setIsChatOpen] = useState(false);
   const [chatsByDoc, setChatsByDoc] = useState({}); // { [fileId]: [{role, content}] }
   const [isSendingChat, setIsSendingChat] = useState(false);
-
-  useEffect(() => {
-    document.body.dataset.theme = theme;
-  }, [theme]);
 
   const loadDocuments = useCallback(async () => {
     setIsLoadingDocs(true);
@@ -50,14 +56,31 @@ export default function App() {
     loadDocuments();
   }, [loadDocuments]);
 
-  const handleUpload = async () => {
-    if (!pendingFile) return;
+  const selectDocument = useCallback(async (fileId) => {
+    setSelectedFileId(fileId);
+    setActiveTab("slides");
+    setSlideIndex(0);
+    setGenerateError(null);
+
+    // Fetch full detail (slide images) if we don't already have it cached.
+    if (!docDetails[fileId]) {
+      try {
+        const detail = await getDocumentDetail(fileId);
+        setDocDetails((prev) => ({ ...prev, [fileId]: detail }));
+      } catch (err) {
+        // Leave detail missing — MainViewer/SlideViewer handle the fallback gracefully.
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [docDetails]);
+
+  const handleFileChosen = async (file) => {
     setIsUploading(true);
     try {
-      const data = await uploadPdf(pendingFile);
-      setPendingFile(null);
+      const data = await uploadPdf(file);
       await loadDocuments();
-      setSelectedFileId(data.fileId);
+      setDocDetails((prev) => ({ ...prev, [data.fileId]: data }));
+      selectDocument(data.fileId);
     } catch (err) {
       alert(err.response?.data?.error || "Upload failed. Please try again.");
     } finally {
@@ -104,25 +127,17 @@ export default function App() {
     }
   };
 
-  const selectedDoc = documents.find((d) => d.fileId === selectedFileId) || null;
+  const selectedDoc = selectedFileId ? docDetails[selectedFileId] : null;
 
   return (
     <div className="app-shell">
-      <TopBar
-        selectedFile={pendingFile}
-        onFileSelect={setPendingFile}
-        onUpload={handleUpload}
-        isUploading={isUploading}
-        theme={theme}
-        onToggleTheme={() => setTheme((t) => (t === "dark" ? "light" : "dark"))}
-        userInitial="L"
-      />
+      <TopBar isUploading={isUploading} onFileChosen={handleFileChosen} />
 
       <div className="app-body">
-        <DocumentsSidebar
+        <DocumentsRail
           documents={documents}
           selectedFileId={selectedFileId}
-          onSelectDocument={setSelectedFileId}
+          onSelectDocument={selectDocument}
           onRefresh={loadDocuments}
           isLoading={isLoadingDocs}
           loadError={loadDocsError}
@@ -130,19 +145,28 @@ export default function App() {
 
         <MainViewer
           selectedDoc={selectedDoc}
+          activeTab={activeTab}
+          onTabChange={setActiveTab}
+          slideIndex={slideIndex}
+          onSlideIndexChange={(updater) =>
+            setSlideIndex((prev) => (typeof updater === "function" ? updater(prev) : updater))
+          }
           result={selectedFileId ? results[selectedFileId] : null}
           isGenerating={isGenerating}
-          error={generateError}
+          generateError={generateError}
           onGenerate={handleGenerate}
         />
-
-        <ChatPanel
-          selectedFileId={selectedFileId}
-          messages={selectedFileId ? chatsByDoc[selectedFileId] || [] : []}
-          onSendMessage={handleSendChatMessage}
-          isSending={isSendingChat}
-        />
       </div>
+
+      <ChatDrawer
+        isOpen={isChatOpen}
+        onOpen={() => setIsChatOpen(true)}
+        onClose={() => setIsChatOpen(false)}
+        selectedFileId={selectedFileId}
+        messages={selectedFileId ? chatsByDoc[selectedFileId] || [] : []}
+        onSendMessage={handleSendChatMessage}
+        isSending={isSendingChat}
+      />
     </div>
   );
 }

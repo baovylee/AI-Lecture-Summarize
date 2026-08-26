@@ -1,30 +1,26 @@
 import React, { useRef } from "react";
-import { DocumentIcon, UploadIcon, SunIcon, MoonIcon } from "./Icons";
+import { UploadIcon } from "./Icons";
 
 /**
- * Top navigation bar: logo, file picker ("Choose" + "Upload"),
- * theme toggle, and a user avatar.
+ * Top bar: gradient brand mark + name, and a single "Upload PDF" button.
+ * Picking a file immediately triggers the upload (no separate "choose then
+ * confirm" step) — simpler flow than a two-button pattern.
  */
-export default function TopBar({
-  selectedFile,
-  onFileSelect,
-  onUpload,
-  isUploading,
-  theme,
-  onToggleTheme,
-  userInitial,
-}) {
+export default function TopBar({ isUploading, onFileChosen }) {
   const fileInputRef = useRef(null);
 
   const handleFileChange = (e) => {
     const file = e.target.files[0];
-    if (file) onFileSelect(file);
-    e.target.value = ""; // allow re-choosing the same file later
+    if (file) onFileChosen(file);
+    e.target.value = ""; // allow re-selecting the same file later
   };
 
   return (
     <header className="top-bar">
-      <div className="top-bar-logo">AI Lecture Support</div>
+      <div className="brand">
+        <div className="brand-mark">AI</div>
+        <span className="brand-name">AI Lecture Support</span>
+      </div>
 
       <div className="top-bar-actions">
         <input
@@ -35,29 +31,14 @@ export default function TopBar({
           style={{ display: "none" }}
         />
 
-        <button className="icon-btn" onClick={() => fileInputRef.current.click()}>
-          <DocumentIcon />
-          {selectedFile ? selectedFile.name.slice(0, 22) : "Choose"}
-        </button>
-
         <button
-          className="icon-btn primary"
-          onClick={onUpload}
-          disabled={!selectedFile || isUploading}
+          className="btn btn-gradient"
+          onClick={() => fileInputRef.current.click()}
+          disabled={isUploading}
         >
           {isUploading ? <span className="spinner" /> : <UploadIcon />}
-          Upload
+          {isUploading ? "Uploading..." : "Upload PDF"}
         </button>
-
-        <button
-          className="theme-toggle-btn"
-          onClick={onToggleTheme}
-          title={theme === "dark" ? "Switch to light theme" : "Switch to dark theme"}
-        >
-          {theme === "dark" ? <SunIcon /> : <MoonIcon />}
-        </button>
-
-        <div className="avatar">{userInitial}</div>
       </div>
     </header>
   );

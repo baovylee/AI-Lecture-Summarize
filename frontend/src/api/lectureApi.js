@@ -1,9 +1,14 @@
 import axios from "axios";
 
-const API_BASE_URL = process.env.REACT_APP_API_URL || "http://localhost:5001/api/lecture";
+const API_BASE_URL = process.env.REACT_APP_API_URL || "http://localhost:5000/api/lecture";
+
+// The backend also serves static slide images from its origin (not under
+// /api/lecture), e.g. http://localhost:5000/slides/{fileId}/slide-1.png
+export const API_ORIGIN = API_BASE_URL.replace(/\/api\/lecture\/?$/, "");
 
 /**
- * Uploads a PDF file to the backend and returns a fileId + basic info.
+ * Uploads a PDF file to the backend and returns a fileId + basic info,
+ * including slide image filenames (if Poppler is installed on the server).
  * @param {File} file
  */
 export async function uploadPdf(file) {
@@ -29,11 +34,20 @@ export async function generateSummary(fileId) {
 
 /**
  * Fetches the list of all previously uploaded documents, most recent first.
- * @returns {Promise<{fileId: string, filename: string, pageCount: number, uploadedAt: string}[]>}
  */
 export async function listDocuments() {
   const response = await axios.get(`${API_BASE_URL}/documents`);
   return response.data.documents;
+}
+
+/**
+ * Fetches full detail for one document, including its slide image list —
+ * used when the user selects a document to populate the slide viewer.
+ * @param {string} fileId
+ */
+export async function getDocumentDetail(fileId) {
+  const response = await axios.get(`${API_BASE_URL}/${fileId}`);
+  return response.data;
 }
 
 /**

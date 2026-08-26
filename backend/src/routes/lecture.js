@@ -16,6 +16,7 @@ const path = require("path");
 const { upload, STORAGE_DIR } = require("../middleware/uploadMiddleware");
 const { extractTextFromPdf, truncateForAI } = require("../services/pdfExtractor");
 const { generateLectureAnalysis, answerQuestion } = require("../services/aiService");
+const { convertPdfToSlideImages } = require("../services/pdfToImages");
 
 const router = express.Router();
 
@@ -41,6 +42,21 @@ router.post("/upload", upload.single("file"), async (req, res) => {
       });
     }
 
+    // Best-effort: render each PDF page as a PNG so the frontend can show a
+    // real slide deck. This requires Poppler to be installed on the server —
+    // if it's missing, we log a warning and continue without slide images
+    // (summary/key points/quiz/chat still work fine either way).
+    let slideImages = [];
+    let slideError = null;
+    try {
+      const slidesDir = path.join(STORAGE_DIR, fileId);
+      slideImages = await convertPdfToSlideImages(pdfPath, slidesDir);
+    } catch (err) {
+      console.warn("Slide image conversion failed (is Poppler installed?):", err.message);
+      slideError =
+        "Page previews aren't available because Poppler isn't installed on the server. Everything else (summary, key points, chat) still works.";
+    }
+
     // Save the extracted text to a JSON file keyed by fileId, so the
     // /generate endpoint can read it back without re-parsing the PDF each time.
     const metaPath = path.join(STORAGE_DIR, `${fileId}.json`);
@@ -51,6 +67,8 @@ router.post("/upload", upload.single("file"), async (req, res) => {
         originalFilename: req.file.originalname,
         pageCount,
         text,
+        slideImages,
+        slideError,
         uploadedAt: new Date().toISOString(),
       }),
       "utf-8"
@@ -62,6 +80,9 @@ router.post("/upload", upload.single("file"), async (req, res) => {
       pageCount,
       textPreview: text.slice(0, 500), // short preview so the frontend can show a confirmation
       textLength: text.length,
+      slideImages,
+      slideError,
+      slideBaseUrl: `/slides/${fileId}/`,
     });
   } catch (err) {
     console.error("Error processing PDF:", err);
@@ -121,6 +142,7 @@ router.get("/documents", (req, res) => {
           filename: meta.originalFilename,
           pageCount: meta.pageCount,
           uploadedAt: meta.uploadedAt,
+          slideCount: Array.isArray(meta.slideImages) ? meta.slideImages.length : 0,
         };
       })
       .sort((a, b) => new Date(b.uploadedAt) - new Date(a.uploadedAt));
@@ -161,6 +183,37 @@ router.post("/chat", express.json(), async (req, res) => {
     return res.status(500).json({
       error: err.message || "Error getting an answer from the AI. Please try again.",
     });
+  }
+});
+
+/**
+ * GET /api/lecture/:fileId
+ * Returns detail info for a single document, including its slide image list —
+ * used when the user selects a document from the sidebar so the main viewer
+ * can render the slide deck. Placed after all the literal routes above so it
+ * doesn't accidentally swallow requests like "/documents" or "/chat".
+ */
+router.get("/:fileId", (req, res) => {
+  const { fileId } = req.params;
+  const metaPath = path.join(STORAGE_DIR, `${fileId}.json`);
+
+  if (!fs.existsSync(metaPath)) {
+    return res.status(404).json({ error: "Document not found." });
+  }
+
+  try {
+    const meta = JSON.parse(fs.readFileSync(metaPath, "utf-8"));
+    return res.json({
+      fileId: meta.fileId,
+      filename: meta.originalFilename,
+      pageCount: meta.pageCount,
+      slideImages: meta.slideImages || [],
+      slideError: meta.slideError || null,
+      slideBaseUrl: `/slides/${meta.fileId}/`,
+    });
+  } catch (err) {
+    console.error("Error reading document detail:", err);
+    return res.status(500).json({ error: "Could not load document details." });
   }
 });
 

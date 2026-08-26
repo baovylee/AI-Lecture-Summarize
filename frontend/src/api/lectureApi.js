@@ -2,20 +2,38 @@ import axios from "axios";
 
 const API_BASE_URL = process.env.REACT_APP_API_URL || "http://localhost:5001/api/lecture";
 
-// The backend also serves static slide images from its origin (not under
-// /api/lecture), e.g. http://localhost:5000/slides/{fileId}/slide-1.png
+// Origin of the backend (no path), used by authApi.js to build the /api/auth base URL.
 export const API_ORIGIN = API_BASE_URL.replace(/\/api\/lecture\/?$/, "");
 
+// Every request needs the user's auth token attached. Token management
+// (get/set/clear) lives in AuthContext.js — this module just reads whatever
+// was last set via setAuthToken() so it can attach it to every call.
+let currentToken = null;
+
+export function setAuthToken(token) {
+  currentToken = token;
+}
+
+const client = axios.create({ baseURL: API_BASE_URL });
+
+client.interceptors.request.use((config) => {
+  if (currentToken) {
+    config.headers.Authorization = `Bearer ${currentToken}`;
+  }
+  return config;
+});
+
 /**
- * Uploads a PDF file to the backend and returns a fileId + basic info,
- * including slide image filenames (if Poppler is installed on the server).
+ * Uploads a PDF file to the backend. The backend extracts the text, renders
+ * slide images, and stores everything in the current user's own space
+ * (S3/R2 + Postgres, scoped to their account).
  * @param {File} file
  */
 export async function uploadPdf(file) {
   const formData = new FormData();
   formData.append("file", file);
 
-  const response = await axios.post(`${API_BASE_URL}/upload`, formData, {
+  const response = await client.post("/upload", formData, {
     headers: { "Content-Type": "multipart/form-data" },
   });
 
@@ -24,29 +42,29 @@ export async function uploadPdf(file) {
 
 /**
  * Asks the backend to call the AI and generate a summary/bullet points/quiz
- * for the given fileId that was previously uploaded.
+ * for the given fileId (must belong to the current user).
  * @param {string} fileId
  */
 export async function generateSummary(fileId) {
-  const response = await axios.post(`${API_BASE_URL}/generate`, { fileId });
+  const response = await client.post("/generate", { fileId });
   return response.data;
 }
 
 /**
- * Fetches the list of all previously uploaded documents, most recent first.
+ * Fetches the current user's documents, most recent first.
  */
 export async function listDocuments() {
-  const response = await axios.get(`${API_BASE_URL}/documents`);
+  const response = await client.get("/documents");
   return response.data.documents;
 }
 
 /**
- * Fetches full detail for one document, including its slide image list —
- * used when the user selects a document to populate the slide viewer.
+ * Fetches full detail for one document, including short-lived signed URLs
+ * for each slide image — used to populate the slide viewer.
  * @param {string} fileId
  */
 export async function getDocumentDetail(fileId) {
-  const response = await axios.get(`${API_BASE_URL}/${fileId}`);
+  const response = await client.get(`/${fileId}`);
   return response.data;
 }
 
@@ -57,6 +75,6 @@ export async function getDocumentDetail(fileId) {
  * @param {{role: "user"|"assistant", content: string}[]} history - prior turns, oldest first
  */
 export async function askQuestion(fileId, question, history = []) {
-  const response = await axios.post(`${API_BASE_URL}/chat`, { fileId, question, history });
+  const response = await client.post("/chat", { fileId, question, history });
   return response.data.answer;
 }

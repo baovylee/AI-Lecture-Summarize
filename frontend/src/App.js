@@ -4,6 +4,8 @@ import TopBar from "./components/TopBar";
 import DocumentsRail from "./components/DocumentsRail";
 import MainViewer from "./components/MainViewer";
 import ChatDrawer from "./components/ChatDrawer";
+import AuthScreen from "./components/AuthScreen";
+import { useAuth } from "./AuthContext";
 import {
   uploadPdf,
   generateSummary,
@@ -13,6 +15,8 @@ import {
 } from "./api/lectureApi";
 
 export default function App() {
+  const { user, isCheckingSession } = useAuth();
+
   // Documents list (left rail)
   const [documents, setDocuments] = useState([]);
   const [isLoadingDocs, setIsLoadingDocs] = useState(false);
@@ -53,8 +57,18 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (!user) {
+      // Logged out (or not yet logged in) — clear any previous user's data
+      // out of state so it can't linger visibly if the tab is reused.
+      setDocuments([]);
+      setSelectedFileId(null);
+      setDocDetails({});
+      setResults({});
+      setChatsByDoc({});
+      return;
+    }
     loadDocuments();
-  }, [loadDocuments]);
+  }, [user, loadDocuments]);
 
   const selectDocument = useCallback(async (fileId) => {
     setSelectedFileId(fileId);
@@ -128,6 +142,18 @@ export default function App() {
   };
 
   const selectedDoc = selectedFileId ? docDetails[selectedFileId] : null;
+
+  if (isCheckingSession) {
+    return (
+      <div className="auth-loading-screen">
+        <span className="spinner spinner-accent" style={{ width: 28, height: 28, borderWidth: 3 }} />
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <AuthScreen />;
+  }
 
   return (
     <div className="app-shell">

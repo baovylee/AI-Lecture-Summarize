@@ -1,12 +1,14 @@
 import React, { useEffect, useCallback } from "react";
 import { ChevronLeftIcon, ChevronRightIcon, ImageOffIcon } from "./Icons";
-import { API_ORIGIN } from "../api/lectureApi";
 
 /**
  * Displays the lecture as a real slide deck rendered from the PDF pages:
  * one large slide at a time, prev/next controls, a page counter, and a
  * thumbnail filmstrip to jump to any page. Falls back to a friendly message
  * if the server couldn't render page images (e.g. Poppler isn't installed).
+ *
+ * doc.slideImages is a list of ready-to-use (signed, short-lived) URLs
+ * returned by the backend — no URL-building needed here.
  */
 export default function SlideViewer({ doc, slideIndex, onSlideIndexChange }) {
   const slideImages = doc?.slideImages || [];
@@ -35,17 +37,12 @@ export default function SlideViewer({ doc, slideIndex, onSlideIndexChange }) {
         <div className="slide-stage">
           <div className="slide-empty">
             <ImageOffIcon />
-            <p>
-              {doc?.slideError ||
-                "No slide images available for this document yet."}
-            </p>
+            <p>{doc?.slideError || "No slide images available for this document yet."}</p>
           </div>
         </div>
       </div>
     );
   }
-
-  const currentSrc = `${API_ORIGIN}${doc.slideBaseUrl}${slideImages[slideIndex]}`;
 
   return (
     <div className="slide-viewer">
@@ -54,7 +51,7 @@ export default function SlideViewer({ doc, slideIndex, onSlideIndexChange }) {
           <ChevronLeftIcon />
         </button>
 
-        <img src={currentSrc} alt={`Slide ${slideIndex + 1}`} />
+        <img src={slideImages[slideIndex]} alt={`Slide ${slideIndex + 1}`} />
 
         <button
           className="slide-nav-btn next"
@@ -70,13 +67,13 @@ export default function SlideViewer({ doc, slideIndex, onSlideIndexChange }) {
       </div>
 
       <div className="slide-thumbs">
-        {slideImages.map((filename, idx) => (
+        {slideImages.map((url, idx) => (
           <button
-            key={filename}
+            key={url}
             className={`slide-thumb${idx === slideIndex ? " active" : ""}`}
             onClick={() => onSlideIndexChange(idx)}
           >
-            <img src={`${API_ORIGIN}${doc.slideBaseUrl}${filename}`} alt={`Page ${idx + 1} thumbnail`} />
+            <img src={url} alt={`Page ${idx + 1} thumbnail`} />
           </button>
         ))}
       </div>

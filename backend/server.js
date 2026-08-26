@@ -3,25 +3,22 @@
  *
  * Run: npm run dev  (or npm start)
  * By default the server runs at http://localhost:5001
+ *
+ * Before first run: `npm run migrate` to create the database tables.
  */
 
 require("dotenv").config();
 const express = require("express");
 const cors = require("cors");
 
+const authRoutes = require("./src/routes/auth");
 const lectureRoutes = require("./src/routes/lecture");
-const { STORAGE_DIR } = require("./src/middleware/uploadMiddleware");
 
 const app = express();
 const PORT = process.env.PORT || 5001;
 
 app.use(cors());
 app.use(express.json());
-
-// Serve rendered PDF page images (slide-1.png, slide-2.png, ...) so the
-// frontend can display the lecture as a slide deck, e.g.
-// GET /slides/{fileId}/slide-1.png
-app.use("/slides", express.static(STORAGE_DIR));
 
 app.get("/", (req, res) => {
   res.json({ status: "ok", message: "AI Lecture Support API is running" });
@@ -31,6 +28,7 @@ app.get("/health", (req, res) => {
   res.json({ status: "healthy" });
 });
 
+app.use("/api/auth", authRoutes);
 app.use("/api/lecture", lectureRoutes);
 
 // Generic error-handling middleware (also catches errors thrown by multer,
@@ -43,5 +41,5 @@ app.use((err, req, res, next) => {
 });
 
 app.listen(PORT, () => {
-  console.log(`✅ AI Lecture Support API is running at http://localhost:${PORT}`);
+  console.log(`AI Lecture Support API is running at http://localhost:${PORT}`);
 });

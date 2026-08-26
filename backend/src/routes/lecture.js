@@ -1,24 +1,34 @@
 /**
- * Main router for the MVP flow:
- *   POST /api/lecture/upload    -> upload PDF, extract text, save it
- *   POST /api/lecture/generate  -> call the AI to generate summary/bullet points/quiz for a fileId
+ * Main router for the lecture flow — every route here requires
+ * authentication (requireAuth) and every query is scoped to req.userId,
+ * so each user only ever sees their own documents.
  *
- * Upload and generate are kept as two separate steps (matching the UI's two
- * buttons: "Upload PDF" and "Generate Summary") so that later features
- * (Flashcards, Quiz Mode) can reuse the already-extracted text without
- * requiring the user to upload the file again.
+ *   POST /api/lecture/upload    -> upload PDF, extract text, render slide
+ *                                  images, store everything in S3/R2 + Postgres
+ *   GET  /api/lecture/documents -> list the current user's documents
+ *   GET  /api/lecture/:fileId   -> one document's detail + signed slide URLs
+ *   POST /api/lecture/generate  -> AI summary/bullet points/quiz for a fileId
+ *   POST /api/lecture/chat      -> ask a question about a fileId
  */
 
 const express = require("express");
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
+const { v4: uuidv4 } = require("uuid");
 
-const { upload, STORAGE_DIR } = require("../middleware/uploadMiddleware");
+const { upload } = require("../middleware/uploadMiddleware");
+const { requireAuth } = require("../middleware/authMiddleware");
+const pool = require("../db/pool");
+
 const { extractTextFromPdf, truncateForAI } = require("../services/pdfExtractor");
 const { generateLectureAnalysis, answerQuestion } = require("../services/aiService");
 const { convertPdfToSlideImages } = require("../services/pdfToImages");
+const { uploadFile, getSignedDownloadUrl } = require("../services/s3Service");
 
 const router = express.Router();
+
+router.use(requireAuth);
 
 /**
  * POST /api/lecture/upload
@@ -29,11 +39,13 @@ router.post("/upload", upload.single("file"), async (req, res) => {
     return res.status(400).json({ error: "No PDF file was received." });
   }
 
-  const fileId = req.fileId;
-  const pdfPath = req.file.path;
+  const fileId = uuidv4();
+  const keyPrefix = `users/${req.userId}/${fileId}`;
+  const tmpDir = path.join(os.tmpdir(), `lecture-${fileId}`);
 
   try {
-    const { text, pageCount } = await extractTextFromPdf(pdfPath);
+    // 1. Extract text straight from the in-memory buffer
+    const { text, pageCount } = await extractTextFromPdf(req.file.buffer);
 
     if (!text || text.trim().length === 0) {
       return res.status(422).json({
@@ -42,50 +54,114 @@ router.post("/upload", upload.single("file"), async (req, res) => {
       });
     }
 
-    // Best-effort: render each PDF page as a PNG so the frontend can show a
-    // real slide deck. This requires Poppler to be installed on the server —
-    // if it's missing, we log a warning and continue without slide images
-    // (summary/key points/quiz/chat still work fine either way).
-    let slideImages = [];
+    // 2. Render each page to a PNG. This needs a real file on disk (pdftoppm
+    //    is a CLI tool), so we write to a temp scratch directory that's
+    //    deleted again in the `finally` block below — nothing here persists.
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const tmpPdfPath = path.join(tmpDir, "source.pdf");
+    fs.writeFileSync(tmpPdfPath, req.file.buffer);
+
+    let slideFilenames = [];
     let slideError = null;
     try {
-      const slidesDir = path.join(STORAGE_DIR, fileId);
-      slideImages = await convertPdfToSlideImages(pdfPath, slidesDir);
+      slideFilenames = await convertPdfToSlideImages(tmpPdfPath, tmpDir);
     } catch (err) {
       console.warn("Slide image conversion failed:", err.message);
       slideError = `Page previews aren't available for this document: ${err.message}`;
     }
 
-    // Save the extracted text to a JSON file keyed by fileId, so the
-    // /generate endpoint can read it back without re-parsing the PDF each time.
-    const metaPath = path.join(STORAGE_DIR, `${fileId}.json`);
-    fs.writeFileSync(
-      metaPath,
-      JSON.stringify({
+    // 3. Upload the original PDF + every slide image to object storage
+    await uploadFile(`${keyPrefix}/source.pdf`, req.file.buffer, "application/pdf");
+
+    const slideKeys = [];
+    for (const filename of slideFilenames) {
+      const buffer = fs.readFileSync(path.join(tmpDir, filename));
+      const key = `${keyPrefix}/${filename}`;
+      await uploadFile(key, buffer, "image/png");
+      slideKeys.push(key);
+    }
+
+    // 4. Save metadata + extracted text in Postgres, scoped to this user
+    await pool.query(
+      `INSERT INTO documents (id, user_id, filename, page_count, extracted_text, pdf_key, slide_keys, slide_error)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [
         fileId,
-        originalFilename: req.file.originalname,
+        req.userId,
+        req.file.originalname,
         pageCount,
         text,
-        slideImages,
+        `${keyPrefix}/source.pdf`,
+        JSON.stringify(slideKeys),
         slideError,
-        uploadedAt: new Date().toISOString(),
-      }),
-      "utf-8"
+      ]
     );
 
     return res.json({
       fileId,
       filename: req.file.originalname,
       pageCount,
-      textPreview: text.slice(0, 500), // short preview so the frontend can show a confirmation
-      textLength: text.length,
-      slideImages,
+      slideCount: slideKeys.length,
       slideError,
-      slideBaseUrl: `/slides/${fileId}/`,
     });
   } catch (err) {
     console.error("Error processing PDF:", err);
     return res.status(500).json({ error: "Error processing the PDF file. Please try again." });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+/**
+ * GET /api/lecture/documents
+ * Lists the current user's documents, most recently uploaded first.
+ */
+router.get("/documents", async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT id AS "fileId", filename, page_count AS "pageCount", uploaded_at AS "uploadedAt",
+              jsonb_array_length(slide_keys) AS "slideCount"
+       FROM documents
+       WHERE user_id = $1
+       ORDER BY uploaded_at DESC`,
+      [req.userId]
+    );
+    return res.json({ documents: result.rows });
+  } catch (err) {
+    console.error("Error listing documents:", err);
+    return res.status(500).json({ error: "Could not load the document list." });
+  }
+});
+
+/**
+ * GET /api/lecture/:fileId
+ * Returns detail for one document — only if it belongs to the current user —
+ * including short-lived signed URLs for each slide image.
+ */
+router.get("/:fileId", async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT id AS "fileId", filename, page_count AS "pageCount",
+              slide_keys AS "slideKeys", slide_error AS "slideError"
+       FROM documents
+       WHERE id = $1 AND user_id = $2`,
+      [req.params.fileId, req.userId]
+    );
+    const doc = result.rows[0];
+    if (!doc) return res.status(404).json({ error: "Document not found." });
+
+    const slideImages = await Promise.all(doc.slideKeys.map((key) => getSignedDownloadUrl(key)));
+
+    return res.json({
+      fileId: doc.fileId,
+      filename: doc.filename,
+      pageCount: doc.pageCount,
+      slideImages, // ready-to-use signed URLs, valid for a limited time
+      slideError: doc.slideError,
+    });
+  } catch (err) {
+    console.error("Error reading document detail:", err);
+    return res.status(500).json({ error: "Could not load document details." });
   }
 });
 
@@ -95,27 +171,21 @@ router.post("/upload", upload.single("file"), async (req, res) => {
  */
 router.post("/generate", express.json(), async (req, res) => {
   const { fileId } = req.body;
-
-  if (!fileId) {
-    return res.status(400).json({ error: "Missing fileId." });
-  }
-
-  const metaPath = path.join(STORAGE_DIR, `${fileId}.json`);
-  if (!fs.existsSync(metaPath)) {
-    return res.status(404).json({ error: "No lecture data found for this fileId." });
-  }
+  if (!fileId) return res.status(400).json({ error: "Missing fileId." });
 
   try {
-    const meta = JSON.parse(fs.readFileSync(metaPath, "utf-8"));
-    const textForAI = truncateForAI(meta.text);
+    const result = await pool.query(
+      `SELECT filename, extracted_text AS "extractedText"
+       FROM documents WHERE id = $1 AND user_id = $2`,
+      [fileId, req.userId]
+    );
+    const doc = result.rows[0];
+    if (!doc) return res.status(404).json({ error: "No lecture data found for this fileId." });
 
-    const result = await generateLectureAnalysis(textForAI);
+    const textForAI = truncateForAI(doc.extractedText);
+    const analysis = await generateLectureAnalysis(textForAI);
 
-    return res.json({
-      fileId,
-      filename: meta.originalFilename,
-      ...result,
-    });
+    return res.json({ fileId, filename: doc.filename, ...analysis });
   } catch (err) {
     console.error("Error calling AI:", err);
     return res.status(500).json({
@@ -125,55 +195,25 @@ router.post("/generate", express.json(), async (req, res) => {
 });
 
 /**
- * GET /api/lecture/documents
- * Lists all previously uploaded documents (read from the local storage/ folder),
- * most recently uploaded first. Used to populate the "Documents" sidebar.
- */
-router.get("/documents", (req, res) => {
-  try {
-    const files = fs.readdirSync(STORAGE_DIR).filter((f) => f.endsWith(".json"));
-
-    const documents = files
-      .map((f) => {
-        const meta = JSON.parse(fs.readFileSync(path.join(STORAGE_DIR, f), "utf-8"));
-        return {
-          fileId: meta.fileId,
-          filename: meta.originalFilename,
-          pageCount: meta.pageCount,
-          uploadedAt: meta.uploadedAt,
-          slideCount: Array.isArray(meta.slideImages) ? meta.slideImages.length : 0,
-        };
-      })
-      .sort((a, b) => new Date(b.uploadedAt) - new Date(a.uploadedAt));
-
-    return res.json({ documents });
-  } catch (err) {
-    console.error("Error listing documents:", err);
-    return res.status(500).json({ error: "Could not load the document list." });
-  }
-});
-
-/**
  * POST /api/lecture/chat
  * Body: JSON { fileId: string, question: string, history?: {role, content}[] }
- * Answers a question about a specific document, using its extracted text as context.
  */
 router.post("/chat", express.json(), async (req, res) => {
   const { fileId, question, history } = req.body;
-
   if (!fileId || !question || !question.trim()) {
     return res.status(400).json({ error: "Missing fileId or question." });
   }
 
-  const metaPath = path.join(STORAGE_DIR, `${fileId}.json`);
-  if (!fs.existsSync(metaPath)) {
-    return res.status(404).json({ error: "No lecture data found for this fileId." });
-  }
-
   try {
-    const meta = JSON.parse(fs.readFileSync(metaPath, "utf-8"));
-    const textForAI = truncateForAI(meta.text);
+    const result = await pool.query(
+      `SELECT extracted_text AS "extractedText"
+       FROM documents WHERE id = $1 AND user_id = $2`,
+      [fileId, req.userId]
+    );
+    const doc = result.rows[0];
+    if (!doc) return res.status(404).json({ error: "No lecture data found for this fileId." });
 
+    const textForAI = truncateForAI(doc.extractedText);
     const answer = await answerQuestion(textForAI, question, Array.isArray(history) ? history : []);
 
     return res.json({ answer });
@@ -182,37 +222,6 @@ router.post("/chat", express.json(), async (req, res) => {
     return res.status(500).json({
       error: err.message || "Error getting an answer from the AI. Please try again.",
     });
-  }
-});
-
-/**
- * GET /api/lecture/:fileId
- * Returns detail info for a single document, including its slide image list —
- * used when the user selects a document from the sidebar so the main viewer
- * can render the slide deck. Placed after all the literal routes above so it
- * doesn't accidentally swallow requests like "/documents" or "/chat".
- */
-router.get("/:fileId", (req, res) => {
-  const { fileId } = req.params;
-  const metaPath = path.join(STORAGE_DIR, `${fileId}.json`);
-
-  if (!fs.existsSync(metaPath)) {
-    return res.status(404).json({ error: "Document not found." });
-  }
-
-  try {
-    const meta = JSON.parse(fs.readFileSync(metaPath, "utf-8"));
-    return res.json({
-      fileId: meta.fileId,
-      filename: meta.originalFilename,
-      pageCount: meta.pageCount,
-      slideImages: meta.slideImages || [],
-      slideError: meta.slideError || null,
-      slideBaseUrl: `/slides/${meta.fileId}/`,
-    });
-  } catch (err) {
-    console.error("Error reading document detail:", err);
-    return res.status(500).json({ error: "Could not load document details." });
   }
 });
 

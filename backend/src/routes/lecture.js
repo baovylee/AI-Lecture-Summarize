@@ -52,9 +52,8 @@ router.post("/upload", upload.single("file"), async (req, res) => {
       const slidesDir = path.join(STORAGE_DIR, fileId);
       slideImages = await convertPdfToSlideImages(pdfPath, slidesDir);
     } catch (err) {
-      console.warn("Slide image conversion failed (is Poppler installed?):", err.message);
-      slideError =
-        "Page previews aren't available because Poppler isn't installed on the server. Everything else (summary, key points, chat) still works.";
+      console.warn("Slide image conversion failed:", err.message);
+      slideError = `Page previews aren't available for this document: ${err.message}`;
     }
 
     // Save the extracted text to a JSON file keyed by fileId, so the

@@ -42,7 +42,6 @@ async function generateLectureAnalysis(lectureText) {
   const message = await client.messages.create({
     model: MODEL,
     max_tokens: 4096,
-    temperature: 0.4,
     system: SYSTEM_PROMPT,
     messages: [
       {
@@ -116,7 +115,6 @@ async function answerQuestion(lectureText, question, history = []) {
   const message = await client.messages.create({
     model: MODEL,
     max_tokens: 1024,
-    temperature: 0.3,
     system: buildChatSystemPrompt(lectureText),
     messages,
   });

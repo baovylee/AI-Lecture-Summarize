@@ -2,7 +2,7 @@
  * AI Lecture Support - Backend entry point
  *
  * Run: npm run dev  (or npm start)
- * By default the server runs at http://localhost:5000
+ * By default the server runs at http://localhost:5001
  */
 
 require("dotenv").config();
@@ -13,7 +13,7 @@ const lectureRoutes = require("./src/routes/lecture");
 const { STORAGE_DIR } = require("./src/middleware/uploadMiddleware");
 
 const app = express();
-const PORT = process.env.PORT || 5000;
+const PORT = process.env.PORT || 5001;
 
 app.use(cors());
 app.use(express.json());

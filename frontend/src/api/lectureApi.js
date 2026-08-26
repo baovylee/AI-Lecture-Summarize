@@ -1,6 +1,6 @@
 import axios from "axios";
 
-const API_BASE_URL = process.env.REACT_APP_API_URL || "http://localhost:5000/api/lecture";
+const API_BASE_URL = process.env.REACT_APP_API_URL || "http://localhost:5001/api/lecture";
 
 // The backend also serves static slide images from its origin (not under
 // /api/lecture), e.g. http://localhost:5000/slides/{fileId}/slide-1.png

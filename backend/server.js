@@ -8,6 +8,15 @@
  */
 
 require("dotenv").config();
+
+// TEMPORARY DIAGNOSTIC — remove after confirming DATABASE_URL is correct
+if (!process.env.DATABASE_URL) {
+  console.warn("⚠️  DATABASE_URL is NOT set. The app will try localhost and fail.");
+} else {
+  const masked = process.env.DATABASE_URL.replace(/:\/\/([^:]+):([^@]+)@/, "://$1:****@");
+  console.log(`✅ DATABASE_URL is set: ${masked}`);
+}
+
 const express = require("express");
 const cors = require("cors");
 
